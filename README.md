@@ -27,8 +27,14 @@ Examples:
 ```bash
 node yahoo-financials.mjs ADBE
 node yahoo-financials.mjs ADBE MSFT NVDA --out ./data
-node yahoo-financials.mjs ADBE --only income,cash-flow --headed
+node yahoo-financials.mjs ADBE --only income,balance-sheet,cash-flow --headed
 pnpm run fetch -- ADBE
+
+or
+
+node yahoo-financials.mjs ADBE --only income              # 1) headless แบบที่แก้แล้ว
+node yahoo-financials.mjs ADBE --only income --headed     # 2) เปิดหน้าต่างให้เห็น
+node yahoo-financials.mjs ADBE --only income --headed --chrome   # 3) ใช้ Chrome จริงในเครื่อง
 ```
 
 ### Options

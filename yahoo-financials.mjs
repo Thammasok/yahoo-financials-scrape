@@ -15,7 +15,8 @@
  * Options:
  *   --out <dir>        output folder (default ./output)
  *   --only <list>      comma list of: income, balance-sheet, cash-flow
- *   --headed           show the browser window (useful if Yahoo blocks headless)
+ *   --headed           show the browser window (try this if tables stay grey/empty)
+ *   --chrome           use your installed Google Chrome instead of Playwright's Chromium
  *   --raw              also write the flat rows (depth, label, values) for debugging
  *
  * Output: <out>/<TICKER>_income_statement.json, _balance_sheet.json, _cash_flow.json
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     if (a === '--out') opts.out = argv[++i];
     else if (a === '--only') opts.only = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--headed') opts.headed = true;
+    else if (a === '--chrome') opts.chrome = true;
     else if (a === '--raw') opts.raw = true;
     else if (a === '-h' || a === '--help') { opts.help = true; }
     else opts.tickers.push(a.toUpperCase());
@@ -162,11 +164,42 @@ async function dismissConsent(page) {
   }
 }
 
-async function fetchStatement(page, ticker, stmt) {
+// The statement table is lazy-loaded: it only renders after it scrolls into
+// view (until then Yahoo shows a grey placeholder). Scroll down step by step
+// until the rows appear.
+async function waitForTable(page, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  let step = 0;
+  while (Date.now() < deadline) {
+    if (await page.locator('table.bd tbody tr.row').count()) return;
+    await page.evaluate((i) => {
+      const s = document.scrollingElement;
+      // go down in 500px steps; after reaching the bottom start again from the top
+      if (s.scrollTop + window.innerHeight >= s.scrollHeight - 5) s.scrollTop = 0;
+      else s.scrollTop += 500;
+      // also nudge the placeholder/table wrapper into view if it exists
+      const w = document.querySelector('[class*="finDtv2"], [class*="table-container"], section[data-testid*="financial"]');
+      if (w && i % 3 === 0) w.scrollIntoView({ block: 'center' });
+    }, step++);
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(700);
+  }
+  throw new Error('statement table did not render (still showing placeholder) — try --headed');
+}
+
+async function fetchStatement(page, ticker, stmt, opts = {}) {
   const url = `https://finance.yahoo.com/quote/${encodeURIComponent(ticker)}/${stmt.slug}/`;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await dismissConsent(page);
-  await page.waitForSelector('table.bd tbody tr.row', { timeout: 45_000 });
+  await page.waitForLoadState('load', { timeout: 30_000 }).catch(() => {});
+  try {
+    await waitForTable(page);
+  } catch (err) {
+    if (opts.debugFile) await writeFile(opts.debugFile, await page.content()).catch(() => {});
+    const seen = (opts.dataResponses ?? []).slice(-5).map((r) => `${r.status} ${r.url.slice(0, 90)}...`);
+    throw new Error(`${err.message}\n    data requests seen: ${seen.length ? '\n      ' + seen.join('\n      ') : 'none (page never asked for the numbers)'}`);
+  }
+  await page.evaluate(() => { document.scrollingElement.scrollTop = 0; });
 
   const result = { annual: null, quarterly: null };
   for (const view of ['Annual', 'Quarterly']) {
@@ -185,18 +218,32 @@ function countRows(items) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help || !opts.tickers.length) {
-    console.log('Usage: node yahoo-financials.mjs <TICKER...> [--out dir] [--only income,balance-sheet,cash-flow] [--headed] [--raw]');
+    console.log('Usage: node yahoo-financials.mjs <TICKER...> [--out dir] [--only income,balance-sheet,cash-flow] [--headed] [--chrome] [--raw]');
     process.exit(opts.help ? 0 : 1);
   }
   await mkdir(opts.out, { recursive: true });
 
-  const browser = await chromium.launch({ headless: !opts.headed });
+  const launchOpts = {
+    headless: !opts.headed,
+    args: ['--disable-blink-features=AutomationControlled'],
+  };
+  if (opts.chrome) launchOpts.channel = 'chrome'; // use the Google Chrome installed on this machine
+  const browser = await chromium.launch(launchOpts);
   const context = await browser.newContext({
-    viewport: { width: 1440, height: 1000 },
+    viewport: { width: 1440, height: 1600 },
     locale: 'en-US',
-    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    // no custom userAgent: a UA that doesn't match the real browser version looks more like a bot
+  });
+  // hide the most common automation flag
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
   });
   const page = await context.newPage();
+  // remember the financial-data requests so failures can say what Yahoo returned
+  const dataResponses = [];
+  page.on('response', (r) => {
+    if (/fundamentals-timeseries|getcrumb/.test(r.url())) dataResponses.push({ status: r.status(), url: r.url() });
+  });
   let failures = 0;
 
   try {
@@ -205,7 +252,10 @@ async function main() {
         const stmt = STATEMENTS[id];
         process.stdout.write(`${ticker} ${stmt.name} ... `);
         try {
-          const data = await fetchStatement(page, ticker, stmt);
+          const data = await fetchStatement(page, ticker, stmt, {
+            debugFile: path.join(opts.out, `${ticker}_${stmt.file}.error.html`),
+            dataResponses,
+          });
           const doc = {
             ticker,
             statement: stmt.name,
@@ -226,7 +276,7 @@ async function main() {
         } catch (err) {
           failures++;
           console.log(`FAILED: ${err.message}`);
-          await page.screenshot({ path: path.join(opts.out, `${ticker}_${stmt.file}.error.png`), fullPage: false }).catch(() => {});
+          await page.screenshot({ path: path.join(opts.out, `${ticker}_${stmt.file}.error.png`), fullPage: true }).catch(() => {});
         }
       }
     }
