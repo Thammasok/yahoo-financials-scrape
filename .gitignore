@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Scraper output (JSON, raw dumps, error screenshots)
+output/
+
+# Logs
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Env / secrets
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Claude Code local settings
+.claude/settings.local.json

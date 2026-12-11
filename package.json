@@ -1,0 +1,15 @@
+{
+  "name": "yahoo-financials",
+  "version": "1.0.0",
+  "description": "Scrape Yahoo Finance income statement, balance sheet and cash flow (annual + quarterly, fully expanded) into nested JSON",
+  "type": "module",
+  "bin": { "yahoo-financials": "./yahoo-financials.mjs" },
+  "scripts": {
+    "postinstall": "playwright install chromium",
+    "fetch": "node yahoo-financials.mjs"
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
